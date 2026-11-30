@@ -176,7 +176,9 @@ need full git history. Set `MMGIS_BASELINE_RELEASE=<tag>` to compare with anothe
 Each Playwright run writes a blob report named by `MMGIS_RUN_TAG` (for example
 `api-required`). The `report` job merges them, so a test run under several configurations
 is one test with several results. The merged report is the `test-report` artifact (HTML
-report, capability report and PDF). Its summary, and on pull requests the PR traceability
+report, capability report, and the PDF at `test-report/pdf/mmgis-test-report.pdf`); it is the
+only artifact a passing run keeps. The `blob-report-*` artifacts are deleted once merged, and
+`test-results-*` (traces and screenshots) is uploaded only when a test step fails. Its summary, and on pull requests the PR traceability
 check, appear on the run's summary page.
 
 The `flow` job uses `continue-on-error` until its existing failures are fixed or marked

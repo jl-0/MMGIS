@@ -178,10 +178,12 @@ jobs:
           name: blob-report-${{ matrix.auth_mode }}
           path: blob-report/
           if-no-files-found: ignore
-          retention-days: 7
+          # Merged into test-report by the report job, which then deletes them
+          retention-days: 1
 
+      # Traces and screenshots of failed tests (not part of the test report)
       - name: Upload test artifacts
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: test-results-${{ matrix.auth_mode }}
@@ -280,7 +282,8 @@ jobs:
           name: blob-report-plugin-${{ matrix.slug }}
           path: blob-report/
           if-no-files-found: ignore
-          retention-days: 7
+          # Merged into test-report by the report job, which then deletes them
+          retention-days: 1
 
   # Browser user flows against the built app. Not yet a required check: when it was
   # first run (PR #1126) 9 of ~300 flows failed. Until those are fixed or marked
@@ -392,10 +395,12 @@ jobs:
           name: blob-report-flow
           path: blob-report/
           if-no-files-found: ignore
-          retention-days: 7
+          # Merged into test-report by the report job, which then deletes them
+          retention-days: 1
 
+      # Traces and screenshots of failed tests (not part of the test report)
       - name: Upload test artifacts
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: test-results-flow
@@ -410,6 +415,9 @@ jobs:
     if: ${{ !cancelled() }}
     timeout-minutes: 15
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # delete the blob artifacts once they are merged
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -473,3 +481,15 @@ jobs:
             test-report/
             playwright-report/
           retention-days: 30
+
+      # Every blob is in test-report now. Kept (for 1 day) if the merge failed.
+      # Read-only tokens (PRs from forks) can't delete; the blobs then just expire.
+      - name: Delete merged blob reports
+        if: success()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+            --jq '.artifacts[] | select(.name | startswith("blob-report-")) | .id' |
+            while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; done
