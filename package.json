@@ -74,6 +74,11 @@
     "test:debug": "playwright test --debug",
     "test:ui": "playwright test --ui",
     "test:report": "playwright show-report",
+    "test:registry": "cross-env PLAYWRIGHT_TEST_UNIT_ONLY=true playwright test tests/capabilities --project=chromium",
+    "test:coverage": "cross-env DB_NAME=mmgis-test MMGIS_COVERAGE=1 NODE_V8_COVERAGE=coverage/node-v8 playwright test --project=chromium && node tests/reporting/coverage.mjs && node tests/reporting/render.mjs",
+    "report:render": "node tests/reporting/render.mjs",
+    "report:pdf": "node tests/reporting/report-pdf.mjs",
+    "report:pr": "node tests/reporting/pr-traceability.mjs",
     "start:test": "cross-env NODE_ENV=test PORT=18888 DB_NAME=mmgis-test HIDE_CONFIG=false node scripts/server.js"
   },
   "dependencies": {

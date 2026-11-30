@@ -58,7 +58,9 @@ export default defineConfig({
   // Local: the capability report is written to test-report/ after every run.
   reporter: process.env.MMGIS_BLOB_REPORT
     ? [
-        ["blob", { outputDir: "blob-report", fileName: `${RUN_TAG || "run"}.zip` }],
+        // The blob reporter empties its folder on every run, so each run tag gets its own;
+        // a CI job that runs Playwright several times keeps every blob.
+        ["blob", { outputDir: `blob-report/${RUN_TAG || "run"}`, fileName: `${RUN_TAG || "run"}.zip` }],
         ["list"],
       ]
     : [

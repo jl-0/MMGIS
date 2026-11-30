@@ -260,7 +260,7 @@ Test levels: <b>bold</b> levels are required by the capability; <span class="lv-
   // 2. Coverage
   parts.push(`<h2 id="coverage">2. Code coverage</h2>`);
   if (!coverage) {
-    parts.push(`<p class="muted">No coverage was collected for this run. Run with <code>npm run test:coverage</code> (CI collects it on the full tier).</p>`);
+    parts.push(`<p class="muted">No coverage was collected for this run. Run with <code>npm run test:coverage</code>; CI does not collect it yet.</p>`);
   } else {
     const areaRows = Object.entries(coverage.byArea || {})
       .map(

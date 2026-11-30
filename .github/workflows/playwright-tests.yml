@@ -1,13 +1,32 @@
 name: Playwright Tests
 
+# Test levels (tests/capabilities/capabilities.yml `levels:`):
+#   unit - no test server            (test job: unit steps)
+#   api  - backend against a server  (test job: API/backend/auth steps, plugin-ci)
+#   flow - browser user flows        (flow job, against the built app)
+# Every Playwright run writes a blob report named by MMGIS_RUN_TAG. The report job
+# merges them into the Playwright HTML report and the capability report
+# (tests/reporting/), which says per capability what ran, what failed, and which
+# required test levels have no tests.
+
 on:
   push:
     branches: [master, main, development]
   pull_request:
     branches: [master, main, development]
+  workflow_dispatch:
+    inputs:
+      run_flows:
+        description: Run the browser flow suites (slow)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
+
+concurrency:
+  group: playwright-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -90,11 +109,13 @@ jobs:
       # No manual init-db / server start / curl steps needed.
 
       - name: Run Unit Tests
-        run: npx playwright test tests/unit --project=chromium
+        run: npx playwright test tests/unit tests/ci tests/capabilities --project=chromium
         env:
           SITE_ACCESS: ${{ matrix.site_access }}
           AUTH_PROVIDERS: local
           PLAYWRIGHT_TEST_UNIT_ONLY: "true"
+          MMGIS_BLOB_REPORT: "1"
+          MMGIS_RUN_TAG: unit-${{ matrix.site_access }}
 
       # Every plugin's tests tagged @unit, wherever the plugin lives
       - name: Run Plugin Unit Tests
@@ -103,12 +124,16 @@ jobs:
           SITE_ACCESS: ${{ matrix.site_access }}
           AUTH_PROVIDERS: local
           PLAYWRIGHT_TEST_UNIT_ONLY: "true"
+          MMGIS_BLOB_REPORT: "1"
+          MMGIS_RUN_TAG: plugin-unit-${{ matrix.site_access }}
 
       - name: Run E2E API Tests
-        run: npx playwright test tests/e2e/api tests/e2e/security tests/e2e/startup --project=chromium
+        run: npx playwright test tests/e2e/api tests/e2e/security tests/e2e/startup tests/e2e/middleware --project=chromium
         env:
           SITE_ACCESS: ${{ matrix.site_access }}
           AUTH_PROVIDERS: local
+          MMGIS_BLOB_REPORT: "1"
+          MMGIS_RUN_TAG: api-${{ matrix.site_access }}
 
       # Plugin suites call routes without signing in, so they run on the public site
       - name: Run Backend Plugin Tests
@@ -117,12 +142,16 @@ jobs:
         env:
           SITE_ACCESS: ${{ matrix.site_access }}
           AUTH_PROVIDERS: local
+          MMGIS_BLOB_REPORT: "1"
+          MMGIS_RUN_TAG: backend-${{ matrix.site_access }}
 
       - name: Run E2E Auth Tests
         run: npx --no-install playwright test tests/e2e/auth --project=chromium
         env:
           SITE_ACCESS: ${{ matrix.site_access }}
           AUTH_PROVIDERS: local
+          MMGIS_BLOB_REPORT: "1"
+          MMGIS_RUN_TAG: auth-${{ matrix.site_access }}
 
       - name: Check existing accounts survive the upgrade
         if: matrix.site_access == 'required' && github.event_name == 'pull_request'
@@ -141,13 +170,15 @@ jobs:
           git fetch --no-tags --depth=1 origin refs/tags/5.2.24:refs/tags/5.2.24
           APPLY_WITH=cli bash tests/migration/run-legacy-compat.sh 5.2.24
 
-      - name: Upload test results
-        if: always()
+      # Merged into the HTML and capability reports by the report job
+      - name: Upload blob reports
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: playwright-report-${{ matrix.auth_mode }}
-          path: playwright-report/
-          retention-days: 30
+          name: blob-report-${{ matrix.auth_mode }}
+          path: blob-report/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload test artifacts
         if: always()
@@ -239,11 +270,206 @@ jobs:
         env:
           PLUGIN_DIR: ${{ matrix.dir }}
           PLUGIN_VARIANT: ${{ matrix.variant }}
+          MMGIS_BLOB_REPORT: "1"
+          MMGIS_RUN_TAG: plugin-${{ matrix.slug }}
 
-      - name: Upload test results
+      - name: Upload blob reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: blob-report-plugin-${{ matrix.slug }}
+          path: blob-report/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Browser user flows against the built app. Not yet a required check: when it was
+  # first run (PR #1126) 9 of ~300 flows failed. Until those are fixed or marked
+  # knownFailure(ticket, why), the job reports its results without failing the run.
+  flow:
+    name: Browser flows
+    if: github.event_name != 'workflow_dispatch' || inputs.run_flows
+    continue-on-error: true
+    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+
+    services:
+      postgres:
+        image: postgis/postgis:13-3.1
+        env:
+          POSTGRES_DB: mmgis-test
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_password # pragma: allowlist secret
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: |
+            package-lock.json
+            configure/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check installed packages match package-lock.json
+        run: node scripts/check-installed-lockfile.js
+
+      - name: Install Playwright Browsers
+        run: npx --no-install playwright install --with-deps chromium
+
+      - name: Build MMGIS frontend
+        run: npm run build
+
+      - name: Build Configure app
+        working-directory: configure
+        env:
+          # CRA turns lint warnings into errors when CI=true; the Docker build doesn't
+          CI: "false"
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+
+      - name: Setup Python for adjacent servers
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.11"
+
+      - name: Install adjacent server Python packages
+        run: pip install "titiler.application" "python-dotenv[cli]" uvicorn
+
+      - name: Setup test environment
+        run: | # pragma: allowlist secret
+          cp sample.env .env || touch .env
+          sed -i "/^SITE_ACCESS=/d;/^AUTH_PROVIDERS=/d" .env
+          echo "NODE_ENV=test" >> .env
+          echo "PORT=18888" >> .env
+          echo "SITE_ACCESS=public" >> .env
+          echo 'AUTH_PROVIDERS=["local"]' >> .env
+          echo "DB_HOST=localhost" >> .env
+          echo "DB_PORT=5432" >> .env
+          echo "DB_NAME=mmgis-test" >> .env
+          echo "DB_USER=test_user" >> .env
+          echo "DB_PASS=test_password" >> .env
+          echo "DB_USER_TEST=test_user" >> .env
+          echo "DB_PASS_TEST=test_password" >> .env
+          echo "ENABLE_MMGIS_WEBSOCKETS=false" >> .env
+          echo "ENABLE_CONFIG_WEBSOCKETS=false" >> .env
+          echo "HIDE_CONFIG=false" >> .env
+          echo "SECRET=ci-test-session-secret-not-for-production" >> .env
+
+      # The UI suites assume no login, so they run on the public site. Auth flows run
+      # in the test job under both site access modes; cross-browser needs more browsers.
+      - name: Run browser flow tests
+        run: >-
+          npx --no-install playwright test
+          tests/e2e/map tests/e2e/time tests/e2e/tools tests/e2e/ui tests/e2e/configure
+          tests/e2e/collaboration tests/e2e/accessibility tests/e2e/mobile tests/e2e/performance
+          tests/e2e/smoke tests/e2e/globalSearch tests/e2e/reference-mission
+          plugins/core/tools plugins/core/layertypes plugins/core/components
+          --project=chromium --workers=2
+        env:
+          SITE_ACCESS: public
+          AUTH_PROVIDERS: local
+          MMGIS_BLOB_REPORT: "1"
+          MMGIS_RUN_TAG: flow-public
+
+      - name: Upload blob reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: blob-report-flow
+          path: blob-report/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload test artifacts
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: playwright-report-${{ matrix.slug }}
-          path: playwright-report/
+          name: test-results-flow
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # One report for the whole run: merges every job's blob report.
+  report:
+    name: Test report
+    needs: [test, plugin-ci, flow]
+    if: ${{ !cancelled() }}
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history and tags: the report dates each test with git blame and
+          # compares it with the last release
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Download blob reports
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: blob-report-*
+          path: all-blobs
+          merge-multiple: true
+
+      - name: Merge reports
+        env:
+          MMGIS_TEST_TIER: ${{ github.event_name == 'pull_request' && 'pr' || 'push' }}
+          MMGIS_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          MMGIS_PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          mkdir -p blobs
+          find all-blobs -name '*.zip' -exec cp {} blobs/ \;
+          ls blobs
+          npx --no-install playwright merge-reports --config tests/reporting/merge.config.mjs blobs
+
+      - name: Check PR traceability
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: node tests/reporting/pr-traceability.mjs --base "origin/$BASE_REF" --out test-report
+
+      - name: Publish job summary
+        if: always()
+        run: |
+          cat test-report/overview.md >> "$GITHUB_STEP_SUMMARY" || true
+          if [ -f test-report/pr-traceability.md ]; then cat test-report/pr-traceability.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Print report PDF
+        continue-on-error: true
+        run: |
+          npx --no-install playwright install chromium
+          node tests/reporting/report-pdf.mjs --dir test-report
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-report
+          path: |
+            test-report/
+            playwright-report/
           retention-days: 30
