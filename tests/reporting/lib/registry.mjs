@@ -12,6 +12,12 @@ export const REPO_ROOT = path.resolve(here, '../../..');
 export const REGISTRY_PATH = path.join(REPO_ROOT, 'tests/capabilities/capabilities.yml');
 export const CAP_TAG_PREFIX = '@cap:';
 const ID_RE = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)?$/;
+/** Test levels, cheapest first. A test's level comes from an @unit/@api/@flow tag, else the `levels:` globs. */
+export const LEVELS = ['unit', 'api', 'flow'];
+export const RISKS = ['high', 'medium', 'low'];
+/** Scenario id prefix for a capability: map.view -> MAP-VIEW (ids are MAP-VIEW-01, ...). */
+export const scenarioPrefix = (capId) => capId.toUpperCase().replace(/\./g, '-');
+const SCENARIO_ID_RE = /^[A-Z][A-Z0-9]*(-[A-Z0-9]+)*-\d{2,}$/;
 
 const toPosix = (p) => p.split(path.sep).join('/');
 export const relToRepo = (file) => toPosix(path.isAbsolute(file) ? path.relative(REPO_ROOT, file) : file);
@@ -20,7 +26,7 @@ const isGlob = (g) => /[*?[\]{}]/.test(g);
 /**
  * @typedef {{ id: string, name: string, description?: string, status: string, reason?: string,
  *   parent: string|null, depth: number, code: string[], tests: string[], specs: string[],
- *   scenarios: string[], children: string[] }} Capability
+ *   scenarios: {id: string, title: string}[], children: string[], requires: string[], risk: string }} Capability
  */
 
 export function loadRegistry(file = REGISTRY_PATH) {
@@ -40,8 +46,11 @@ export function loadRegistry(file = REGISTRY_PATH) {
         code: e.code || [],
         tests: e.tests || [],
         specs: e.specs || [],
-        scenarios: e.scenarios || [],
+        scenarios: (e.scenarios || []).map((x) => (typeof x === 'string' ? { id: null, title: x } : { id: x.id, title: x.title || x.id })),
         children: [],
+        // Children inherit the parent's required levels and risk unless they set their own.
+        requires: e.requires || (parent ? parent.requires : []),
+        risk: e.risk || (parent ? parent.risk : 'medium'),
       };
       list.push(cap);
       if (parent) parent.children.push(cap.id);
@@ -49,13 +58,21 @@ export function loadRegistry(file = REGISTRY_PATH) {
     }
   };
   walk(doc.capabilities, null, 0);
-  return new Registry(list);
+  const levels = Object.entries(doc.levels || {}).map(([id, l]) => ({
+    id,
+    name: l.name || id,
+    description: (l.description || '').trim(),
+    tests: l.tests || [],
+  }));
+  return new Registry(list, levels);
 }
 
 export class Registry {
   /** @param {Capability[]} list */
-  constructor(list) {
+  constructor(list, levels = []) {
     this.list = list;
+    this.levels = levels;
+    this._levelGlobs = levels.flatMap((l) => l.tests.map((g) => ({ id: l.id, re: picomatch(g, { dot: true }) })));
     this.byId = new Map(list.map((c) => [c.id, c]));
     // Pre-compile matchers. Exact paths beat globs; globs keep file order.
     this._exact = new Map();
@@ -103,6 +120,18 @@ export class Registry {
   }
 
   /**
+   * Level of a test (unit | api | flow): an @unit/@api/@flow tag wins, then the first
+   * `levels:` glob in file order that matches the spec file. Anything else is a flow test.
+   */
+  levelFor({ file, tags = [] }) {
+    const tag = [...tags].reverse().find((t) => LEVELS.includes(t.replace(/^@/, '')));
+    if (tag) return tag.replace(/^@/, '');
+    const rel = relToRepo(file);
+    const hit = this._levelGlobs.find((g) => g.re(rel));
+    return hit ? hit.id : 'flow';
+  }
+
+  /**
    * Capabilities whose `code:` globs own a source file. An exact path wins over globs;
    * otherwise every matching capability is returned (shared code belongs to several).
    */
@@ -126,7 +155,26 @@ export class Registry {
       if (c.status === 'excluded' && !c.reason) errors.push(`${c.id}: excluded capabilities need a reason`);
       if (!c.description) errors.push(`${c.id}: missing description`);
       if (c.parent && c.status === 'active' && c.tests.length === 0) errors.push(`${c.id}: active capability lists no tests (mark it planned?)`);
+      for (const l of c.requires) if (!LEVELS.includes(l)) errors.push(`${c.id}: unknown level "${l}" in requires (use ${LEVELS.join(', ')})`);
+      if (!RISKS.includes(c.risk)) errors.push(`${c.id}: unknown risk "${c.risk}" (use ${RISKS.join(', ')})`);
+      if (c.parent && c.status === 'active' && c.requires.length === 0) errors.push(`${c.id}: say which test levels it needs (requires: [unit, api, flow])`);
     }
+    const scenarioIds = new Set();
+    for (const c of this.list) {
+      for (const sc of c.scenarios) {
+        if (!sc.id) {
+          errors.push(`${c.id}: scenario "${sc.title}" needs an id, e.g. { id: ${scenarioPrefix(c.id)}-01, title: ... }`);
+          continue;
+        }
+        if (!SCENARIO_ID_RE.test(sc.id) || !sc.id.startsWith(scenarioPrefix(c.id) + '-'))
+          errors.push(`${c.id}: scenario id ${sc.id} must look like ${scenarioPrefix(c.id)}-01`);
+        if (scenarioIds.has(sc.id)) errors.push(`${c.id}: duplicate scenario id ${sc.id}`);
+        scenarioIds.add(sc.id);
+      }
+    }
+    const levelIds = this.levels.map((l) => l.id);
+    for (const l of levelIds) if (!LEVELS.includes(l)) errors.push(`levels: unknown level "${l}" (use ${LEVELS.join(', ')})`);
+    for (const l of LEVELS) if (l !== 'flow' && !levelIds.includes(l)) errors.push(`levels: "${l}" has no globs`);
     return errors;
   }
 }

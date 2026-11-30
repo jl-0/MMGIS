@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadRegistry, REPO_ROOT } from './lib/registry.mjs';
+import { loadRegistry, REPO_ROOT, LEVELS } from './lib/registry.mjs';
 
 const STATUS_LABEL = {
   passed: 'Passed',
@@ -29,6 +29,8 @@ const fmtDur = (ms) => {
   return s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
 };
 
+const RISK_RANK = { high: 0, medium: 1, low: 2 };
+
 function emptyCounts() {
   return { total: 0, passed: 0, failed: 0, known: 0, 'unexpected-pass': 0, flaky: 0, skipped: 0, new: 0, modified: 0 };
 }
@@ -46,8 +48,19 @@ export function loadCoverage(dir = process.env.MMGIS_COVERAGE_DIR || path.join(R
 /** Builds the report model shared by every output. */
 export function buildModel(data, registry, coverage) {
   const caps = new Map(
-    registry.list.map((c) => [c.id, { ...c, counts: emptyCounts(), tests: [], scenarioTests: new Map(c.scenarios.map((s) => [s, []])) }]),
+    registry.list.map((c) => [
+      c.id,
+      {
+        ...c,
+        counts: emptyCounts(),
+        levels: Object.fromEntries(LEVELS.map((l) => [l, emptyCounts()])),
+        tests: [],
+        scenarioTests: new Map(c.scenarios.map((sc) => [sc.id, []])),
+        scenarioTitle: new Map(c.scenarios.map((sc) => [sc.id, sc.title])),
+      },
+    ]),
   );
+  const levelsRun = new Set();
   const unmapped = [];
   const unknownTags = [];
   const totals = emptyCounts();
@@ -60,6 +73,9 @@ export function buildModel(data, registry, coverage) {
       if (t.history?.change === 'modified') counts.modified++;
     };
     bump(totals);
+    // data.json written before levels existed has no `level`: derive it the same way.
+    t.level = t.level || registry.levelFor(t);
+    levelsRun.add(t.level);
     if (!t.capability) {
       (t.declaredCapability ? unknownTags : unmapped).push(t);
       continue;
@@ -67,7 +83,11 @@ export function buildModel(data, registry, coverage) {
     const cap = caps.get(t.capability);
     cap.tests.push(t);
     bump(cap.counts);
-    if (cap.parent) bump(caps.get(cap.parent).counts);
+    bump(cap.levels[t.level]);
+    if (cap.parent) {
+      bump(caps.get(cap.parent).counts);
+      bump(caps.get(cap.parent).levels[t.level]);
+    }
     for (const s of t.scenarios) {
       // A scenario may be claimed from the capability or its parent.
       for (const c of [cap, cap.parent && caps.get(cap.parent)].filter(Boolean)) {
@@ -100,10 +120,29 @@ export function buildModel(data, registry, coverage) {
   const known = data.tests.filter((t) => t.status === 'known');
   const changed = data.tests.filter((t) => t.history?.change);
   const plannedScenarios = [...caps.values()].flatMap((c) =>
-    [...c.scenarioTests].filter(([, ids]) => ids.length === 0).map(([s]) => ({ capability: c.id, scenario: s })),
+    [...c.scenarioTests].filter(([, ids]) => ids.length === 0).map(([s]) => ({ capability: c.id, id: s, scenario: c.scenarioTitle.get(s) })),
   );
   const emptyCaps = [...caps.values()].filter((c) => c.parent && c.counts.total === 0);
-  return { data, caps, totals, unmapped, unknownTags, failures, known, changed, plannedScenarios, emptyCaps, coverage };
+
+  // Required test levels. A level that ran in this report but has no tests for the
+  // capability is a gap; a level that did not run at all (e.g. the PR tier skips some
+  // suites) is "not run", not a gap.
+  for (const c of caps.values()) {
+    const judged = c.parent && c.status === 'active';
+    c.missingLevels = judged ? c.requires.filter((l) => levelsRun.has(l) && c.levels[l].total === 0) : [];
+    c.notRunLevels = judged ? c.requires.filter((l) => !levelsRun.has(l)) : [];
+  }
+  for (const c of caps.values()) {
+    if (!c.parent) c.childGaps = c.children.filter((id) => caps.get(id).missingLevels.length).length;
+  }
+  const levelGaps = [...caps.values()]
+    .filter((c) => c.missingLevels.length)
+    .sort((a, b) => RISK_RANK[a.risk] - RISK_RANK[b.risk] || a.id.localeCompare(b.id));
+  return {
+    data, caps, totals, unmapped, unknownTags, failures, known, changed, plannedScenarios, emptyCaps, coverage,
+    levelsRun: LEVELS.filter((l) => levelsRun.has(l)),
+    levelGaps,
+  };
 }
 
 // ───────────────────────────────────────────────────────────────── HTML
@@ -126,6 +165,7 @@ tr.top td{font-weight:600;background:var(--soft)}tr.child td:first-child{padding
 .s-skipped{background:var(--skip-bg);color:var(--skip)}.c-new{background:var(--new-bg);color:var(--new)}.c-modified{background:var(--mod-bg);color:var(--mod)}
 .bar{display:inline-block;width:60px;height:7px;background:var(--line);border-radius:4px;vertical-align:middle;margin-right:6px;overflow:hidden}.bar i{display:block;height:100%;background:var(--ok)}
 .bar.low i{background:var(--bad)}.bar.mid i{background:var(--warn)}
+.lv{white-space:nowrap;margin-right:8px}.lv-miss{color:var(--bad);font-weight:700}.lv-nr{color:var(--muted);font-style:italic}.risk-high{color:var(--bad);font-weight:600}
 details{margin:6px 0 12px}summary{cursor:pointer;color:var(--accent);font-weight:600}.cap{border:1px solid var(--line);border-radius:8px;padding:4px 14px 8px;margin:12px 0}
 .kv{font-size:12.5px;color:var(--muted);margin:2px 0}.note{font-size:12px;color:var(--muted)}.err{font:12px ui-monospace,Menlo,monospace;color:var(--bad);white-space:pre-wrap;overflow-wrap:anywhere}
 ul.sc{margin:4px 0 8px;padding-left:20px;font-size:13px}ul.sc li.done::marker{content:"✓ ";color:var(--ok)}ul.sc li.todo::marker{content:"○ ";color:var(--muted)}
@@ -148,9 +188,24 @@ function srcLink(meta, file, line) {
   return `https://github.com/${meta.repository}/blob/${ref}/${file}${line ? `#L${line}` : ''}`;
 }
 
-function countsRow(label, c, cls, cov, href) {
+/** "unit 4 · api ✗ · flow ?" — counts per level; ✗ a required level with no tests, ? a required level not run. */
+function levelsCell(cap) {
+  if (!cap) return '';
+  const out = [];
+  for (const l of LEVELS) {
+    const k = cap.levels[l].total;
+    if (cap.missingLevels?.includes(l)) out.push(`<span class="lv lv-miss" title="${l} tests are required and there are none">${l} ✗</span>`);
+    else if (cap.notRunLevels?.includes(l)) out.push(`<span class="lv lv-nr" title="${l} tests are required; that level did not run in this report">${l} ?</span>`);
+    else if (k) out.push(`<span class="lv" title="${k} ${l} tests${cap.requires.includes(l) ? ' (required)' : ''}">${cap.requires.includes(l) ? '<b>' + l + '</b>' : l} ${n(k)}</span>`);
+  }
+  if (!cap.parent && cap.childGaps) out.push(`<span class="lv lv-miss">${cap.childGaps} gap${cap.childGaps > 1 ? 's' : ''}</span>`);
+  return out.join('') || '–';
+}
+const riskCell = (cap) => (cap ? `<span class="risk-${esc(cap.risk)}">${esc(cap.risk)}</span>` : '');
+
+function countsRow(label, c, cls, cov, href, cap) {
   const name = href ? `<a href="${href}">${esc(label)}</a>` : esc(label);
-  return `<tr class="${cls}"><td>${name}</td><td class="num">${n(c.total)}</td><td class="num">${n(c.passed + c.flaky)}</td>
+  return `<tr class="${cls}"><td>${name}</td><td>${riskCell(cap)}</td><td>${levelsCell(cap)}</td><td class="num">${n(c.total)}</td><td class="num">${n(c.passed + c.flaky)}</td>
 <td class="num">${c.failed + c['unexpected-pass'] ? `<b style="color:var(--bad)">${n(c.failed + c['unexpected-pass'])}</b>` : 0}</td>
 <td class="num">${n(c.known)}</td><td class="num">${n(c.skipped)}</td><td class="num">${n(c.new)}</td><td class="num">${n(c.modified)}</td>
 <td class="num">${cov ? bar(pct(cov.lines.covered, cov.lines.total)) : '–'}</td></tr>`;
@@ -182,13 +237,13 @@ ${n(totals.new)} new and ${n(totals.modified)} modified since ${esc(m.baseline?.
 <a href="#gaps">7. Traceability gaps</a><br><a href="#runs">8. Test configurations</a></nav>`);
 
   // 1. Summary
-  const head = `<tr><th>Capability</th><th class="num">Tests</th><th class="num">Passed</th><th class="num">Failed</th><th class="num">Known</th><th class="num">Skipped</th><th class="num">New</th><th class="num">Modified</th><th class="num">Line coverage</th></tr>`;
+  const head = `<tr><th>Capability</th><th>Risk</th><th>Test levels</th><th class="num">Tests</th><th class="num">Passed</th><th class="num">Failed</th><th class="num">Known</th><th class="num">Skipped</th><th class="num">New</th><th class="num">Modified</th><th class="num">Line coverage</th></tr>`;
   let rows = '';
   for (const t of tops) {
-    rows += countsRow(t.name, t.counts, 'top', t.coverage, `#cap-${t.id}`);
+    rows += countsRow(t.name, t.counts, 'top', t.coverage, `#cap-${t.id}`, t);
     for (const cid of t.children) {
       const c = caps.get(cid);
-      rows += countsRow(c.name + (c.status !== 'active' ? ` (${c.status})` : ''), c.counts, 'child', c.coverage, `#cap-${c.id}`);
+      rows += countsRow(c.name + (c.status !== 'active' ? ` (${c.status})` : ''), c.counts, 'child', c.coverage, `#cap-${c.id}`, c);
     }
   }
   if (unmapped.length + unknownTags.length) rows += countsRow('Not mapped to a capability', { ...emptyCounts(), total: unmapped.length + unknownTags.length }, 'child');
@@ -197,7 +252,9 @@ ${n(totals.new)} new and ${n(totals.modified)} modified since ${esc(m.baseline?.
   parts.push(`<h2 id="summary">1. Summary by capability</h2>
 <p class="legend">Counts are per test. A test run in several configurations (see §8) counts once, with its worst result. “New” and “Modified” come from git history
 compared with release ${esc(m.baseline?.tag || '–')}${m.historyAvailable ? '' : ' (history unavailable in this checkout)'}.
-Line coverage is the share of lines, in the code each capability owns, that the whole suite executed.</p>
+Line coverage is the share of lines, in the code each capability owns, that the whole suite executed.
+Test levels: <b>bold</b> levels are required by the capability; <span class="lv-miss">✗</span> a required level has no tests (see §7);
+<span class="lv-nr">?</span> a required level did not run in this report (levels run: ${esc(model.levelsRun.join(', ') || 'none')}).</p>
 <div class="scroll"><table>${head}${rows}</table></div>`);
 
   // 2. Coverage
@@ -310,6 +367,16 @@ ${top.specs.length ? `<p class="kv">Specs: ${top.specs.map((s) => `<a href="http
   // 7. Gaps
   parts.push(`<h2 id="gaps">7. Traceability gaps</h2>`);
   const gap = [];
+  if (model.levelGaps.length)
+    gap.push(`<h4>Required test levels with no tests (${model.levelGaps.length})</h4>
+<p class="note">Each capability lists the levels it needs in <code>requires:</code>. Add tests at the missing level, or change <code>requires:</code> if that level does not apply. Highest risk first.</p>
+<div class="scroll"><table><tr><th>Capability</th><th>Risk</th><th>Requires</th><th>Missing</th><th>Has</th></tr>
+${model.levelGaps
+  .map(
+    (c) => `<tr><td><a href="#cap-${c.id}">${esc(c.name)}</a> <span class="note">${esc(c.id)}</span></td><td>${riskCell(c)}</td><td>${esc(c.requires.join(', '))}</td>
+<td class="lv-miss">${esc(c.missingLevels.join(', '))}</td><td class="note">${esc(LEVELS.filter((l) => c.levels[l].total).map((l) => `${l} ${c.levels[l].total}`).join(', ') || '—')}</td></tr>`,
+  )
+  .join('')}</table></div>`);
   if (unmapped.length)
     gap.push(`<h4>Tests not mapped to a capability (${unmapped.length})</h4><p class="note">Add the spec file to a capability's <code>tests:</code> globs or tag the test <code>@cap:&lt;id&gt;</code>.</p>
 <ul>${unmapped.map((t) => `<li><code>${esc(t.file)}:${t.line}</code> ${esc(t.title)}</li>`).join('')}</ul>`);
@@ -317,7 +384,7 @@ ${top.specs.length ? `<p class="kv">Specs: ${top.specs.map((s) => `<a href="http
     gap.push(`<h4>Tests tagged with an unknown capability (${unknownTags.length})</h4><ul>${unknownTags.map((t) => `<li><code>@cap:${esc(t.declaredCapability)}</code> — <code>${esc(t.file)}:${t.line}</code> ${esc(t.title)}</li>`).join('')}</ul>`);
   if (emptyCaps.length) gap.push(`<h4>Capabilities with no tests in this run (${emptyCaps.length})</h4><ul>${emptyCaps.map((c) => `<li><a href="#cap-${c.id}">${esc(c.name)}</a> <span class="note">${esc(c.id)} · ${esc(c.status)}</span></li>`).join('')}</ul>`);
   if (plannedScenarios.length)
-    gap.push(`<h4>Planned behaviours not yet automated (${plannedScenarios.length})</h4><ul>${plannedScenarios.map((p) => `<li>${esc(p.scenario)} <span class="note">— ${esc(p.capability)}</span></li>`).join('')}</ul>`);
+    gap.push(`<h4>Planned behaviours not yet automated (${plannedScenarios.length})</h4><ul>${plannedScenarios.map((p) => `<li>${esc(p.scenario)} <span class="note">— ${esc(p.id)} · ${esc(p.capability)}</span></li>`).join('')}</ul>`);
   parts.push(gap.join('') || '<p class="muted">None.</p>');
 
   // 8. Runs
@@ -350,7 +417,7 @@ function renderCap(c, m) {
         ...t.issues.map((i) => `Issue: ${code(i)}`),
         ...t.needsReview.map((i) => `⚑ Needs review: ${code(i)}`),
         ...t.skipReasons.map((s) => `Skipped: ${esc(s)}`),
-        ...t.scenarios.map((s) => `Scenario: ${esc(s)}`),
+        ...t.scenarios.map((s) => `Scenario ${esc(s)}${c.scenarioTitle.get(s) ? ': ' + esc(c.scenarioTitle.get(s)) : ''}`),
       ];
       const hist = t.history?.added ? `added ${t.history.added}${t.history.modified ? `, changed ${t.history.modified}` : ''}` : '';
       return `<tr id="t-${t.id}"><td>${t.describe ? `<span class="note">${esc(t.describe)} ›</span> ` : ''}${esc(t.title)}${notes.length ? `<div class="note">${notes.join('<br>')}</div>` : ''}</td>
@@ -360,9 +427,10 @@ function renderCap(c, m) {
     .join('');
   return `<section class="cap"><h3 id="cap-${c.id}">${esc(c.name)} <span class="note">${esc(c.id)}${c.status !== 'active' ? ' · ' + esc(c.status) : ''}</span></h3>
 <p>${code(c.description)}${c.reason ? ` <i>(${esc(c.reason)})</i>` : ''}</p>
+<p class="kv">Risk ${riskCell(c)} · requires ${esc(c.requires.join(', ') || '—')} · ${levelsCell(c)}</p>
 <p class="kv">${n(c.counts.total)} tests: ${n(c.counts.passed + c.counts.flaky)} passed, ${n(c.counts.failed + c.counts['unexpected-pass'])} failed, ${n(c.counts.known)} known, ${n(c.counts.skipped)} skipped · ${n(c.counts.new)} new, ${n(c.counts.modified)} modified${cov}</p>
 ${c.code.length ? `<p class="kv">Code: ${c.code.map((g) => `<code>${esc(g)}</code>`).join(' ')}</p>` : ''}
-${scen.length ? `<h4>Planned behaviours</h4><ul class="sc">${scen.map(([s, ids]) => `<li class="${ids.length ? 'done' : 'todo'}">${esc(s)}${ids.length ? ` — ${ids.map((id) => `<a href="#t-${id}">test</a>`).join(', ')}` : ''}</li>`).join('')}</ul>` : ''}
+${scen.length ? `<h4>Planned behaviours</h4><ul class="sc">${scen.map(([s, ids]) => `<li class="${ids.length ? 'done' : 'todo'}">${esc(c.scenarioTitle.get(s))} <span class="note">${esc(s)}</span>${ids.length ? ` — ${ids.map((id) => `<a href="#t-${id}">test</a>`).join(', ')}` : ''}</li>`).join('')}</ul>` : ''}
 ${c.tests.length ? `<details><summary>${n(c.tests.length)} tests</summary><div class="scroll"><table class="proc"><colgroup><col style="width:47%"><col style="width:19%"><col style="width:10%"><col style="width:12%"><col style="width:12%"></colgroup><tr><th>Test</th><th>Source</th><th>Result</th><th>Configurations</th><th>Change</th></tr>${rows}</table></div></details>` : '<p class="muted">No tests yet.</p>'}
 </section>`;
 }
@@ -380,6 +448,8 @@ function renderMarkdown(model) {
       `**${n(totals.new)}** new / ${n(totals.modified)} modified since ${m.baseline?.tag || 'last release'}` +
       (coverage ? ` · line coverage **${fmtPct(pct(coverage.totals.lines.covered, coverage.totals.lines.total))}**` : ''),
   );
+  const notRun = LEVELS.filter((l) => !model.levelsRun.includes(l));
+  if (notRun.length) L.push('', `> Test levels not run in this report: **${notRun.join(', ')}**. Capabilities that require them are not counted as gaps.`);
   L.push('');
   L.push('| Capability | Tests | Passed | Failed | Known | Skipped | New | Coverage |');
   L.push('|---|--:|--:|--:|--:|--:|--:|--:|');
@@ -388,6 +458,18 @@ function renderMarkdown(model) {
     const k = c.counts;
     L.push(
       `| ${c.name} | ${k.total} | ${k.passed + k.flaky} | ${k.failed + k['unexpected-pass'] ? `**${k.failed + k['unexpected-pass']}**` : 0} | ${k.known} | ${k.skipped} | ${k.new} | ${c.coverage ? fmtPct(pct(c.coverage.lines.covered, c.coverage.lines.total)) : '–'} |`,
+    );
+  }
+  if (model.levelGaps.length) {
+    const high = model.levelGaps.filter((c) => c.risk === 'high');
+    L.push(
+      '',
+      `<details><summary><b>Missing test levels</b>: ${model.levelGaps.length} capabilities (${high.length} high risk)</summary>`,
+      '',
+      ...model.levelGaps.slice(0, 25).map((c) => `- \`${c.id}\` (${c.risk}) needs **${c.missingLevels.join(', ')}**`),
+      ...(model.levelGaps.length > 25 ? [`- …and ${model.levelGaps.length - 25} more (see §7 of the report).`] : []),
+      '',
+      '</details>',
     );
   }
   if (failures.length) {
@@ -426,6 +508,7 @@ function renderTraceability(model) {
     added: t.history?.added || null,
     modified: t.history?.modified || null,
     via: t.via,
+    level: t.level,
     scenarios: t.scenarios,
     issues: t.issues,
   });
@@ -441,10 +524,16 @@ function renderTraceability(model) {
       code: c.code,
       specs: c.specs,
       counts: c.counts,
+      risk: c.risk,
+      requires: c.requires,
+      levels: c.levels,
+      missingLevels: c.missingLevels,
+      notRunLevels: c.notRunLevels,
       coverage: c.coverage || null,
-      scenarios: [...c.scenarioTests].map(([text, tests]) => ({ text, tests })),
+      scenarios: [...c.scenarioTests].map(([id, tests]) => ({ id, title: c.scenarioTitle.get(id), tests })),
       tests: c.tests.map(slim),
     })),
+    levelsRun: model.levelsRun,
     unmapped: unmapped.map(slim),
     unknownCapabilityTags: unknownTags.map((t) => ({ ...slim(t), declared: t.declaredCapability })),
   };
@@ -457,7 +546,14 @@ function renderSummary(model) {
     meta: data.meta,
     totals,
     coverage: coverage ? coverage.totals : null,
-    capabilities: Object.fromEntries([...caps.values()].map((c) => [c.id, { name: c.name, parent: c.parent, counts: c.counts, coverage: c.coverage || null }])),
+    levelsRun: model.levelsRun,
+    levelGaps: model.levelGaps.map((c) => ({ id: c.id, risk: c.risk, missing: c.missingLevels })),
+    capabilities: Object.fromEntries(
+      [...caps.values()].map((c) => [
+        c.id,
+        { name: c.name, parent: c.parent, risk: c.risk, requires: c.requires, missingLevels: c.missingLevels, counts: c.counts, coverage: c.coverage || null },
+      ]),
+    ),
   };
 }
 

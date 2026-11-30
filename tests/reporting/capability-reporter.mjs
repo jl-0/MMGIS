@@ -72,6 +72,7 @@ export default class CapabilityReporter {
           capability: cap.id && registry.get(cap.id) ? cap.id : null,
           declaredCapability: cap.id,
           via: cap.via,
+          level: registry.levelFor({ file, tags: t.tags }),
           tags: t.tags.filter((x) => !x.startsWith('@run:') && !x.startsWith('@cap:')),
           status,
           executions: [],

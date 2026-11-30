@@ -1,4 +1,4 @@
-import { test, expect } from '../../helpers/test.js';
+import { test, expect, scenario } from '../../helpers/test.js';
 import { waitForMapReady, waitForTilesLoaded, getMapCenter, getMapZoom, panMap } from '../../helpers/map-helpers.js';
 import { MISSION_MSV } from '../../fixtures/mission-config.js';
 
@@ -8,6 +8,7 @@ const EXPECTED_ZOOM = MISSION_MSV.view[2];
 
 test.describe('Map Initialization', () => {
   test('navigates to Reference-Mission and map container is visible', async ({ page }) => {
+    scenario('MAP-VIEW-01');
     await page.goto(MISSION_URL);
     await page.waitForLoadState('networkidle');
     await expect(page.locator('#map')).toBeVisible();

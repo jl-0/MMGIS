@@ -135,11 +135,12 @@ export function issue(ticket, what = '') {
 }
 
 /**
- * Claims a planned behaviour from tests/capabilities/capabilities.yml (`scenarios:`),
- * so the report shows it as automated. Text must match the registry entry exactly.
+ * Claims a planned behaviour from tests/capabilities/capabilities.yml (`scenarios:`) by id,
+ * e.g. scenario('MAP-VIEW-01'), so the report shows it as automated. One test may claim
+ * several. `npm run test:registry` checks the ids exist.
  */
-export function scenario(text) {
-  annotate('scenario', text);
+export function scenario(...ids) {
+  for (const id of ids) annotate('scenario', id);
 }
 
 /** Plain-language statement of what the test checks (shown in the test procedures). */

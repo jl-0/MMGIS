@@ -34,6 +34,13 @@ test.describe('Capability registry', { tag: '@cap:platform.ci' }, () => {
     expect(stale, 'these `tests:` globs match no spec file (renamed or deleted?)').toEqual([]);
   });
 
+  test('every `levels:` glob matches at least one spec file', () => {
+    const stale = registry.levels.flatMap((l) =>
+      l.tests.filter((g) => !specs.some((f) => picomatch(g, { dot: true })(f))).map((g) => `${l.id}: ${g}`),
+    );
+    expect(stale, 'these `levels:` globs match no spec file (renamed or deleted?)').toEqual([]);
+  });
+
   test('every `code:` entry matches at least one tracked file', () => {
     test.skip(!tracked.length, 'git ls-files unavailable');
     const stale = registry.list.flatMap((c) =>
@@ -42,7 +49,7 @@ test.describe('Capability registry', { tag: '@cap:platform.ci' }, () => {
     expect(stale, 'these `code:` globs match no file in the repository').toEqual([]);
   });
 
-  test('`@cap:` tags in specs name a known capability', () => {
+  test('capability tags in specs name a known capability', () => {
     const bad = [];
     for (const f of specs) {
       for (const m of read(f).matchAll(new RegExp(`${CAP_TAG_PREFIX}([A-Za-z0-9_.-]+)`, 'g'))) {
@@ -53,14 +60,17 @@ test.describe('Capability registry', { tag: '@cap:platform.ci' }, () => {
   });
 
   test('scenario() claims match a planned behaviour in the registry', () => {
-    const known = new Set(registry.list.flatMap((c) => c.scenarios));
+    const known = new Set(registry.list.flatMap((c) => c.scenarios.map((sc) => sc.id)));
     const bad = [];
-    for (const f of specs) {
-      for (const m of read(f).matchAll(/\bscenario\(\s*(['"`])((?:(?!\1).)+)\1\s*\)/g)) {
-        if (!known.has(m[2])) bad.push(`${f}: scenario(${m[1]}${m[2]}${m[1]})`);
+    // This file quotes scenario( in its own messages; skip it.
+    for (const f of specs.filter((x) => x !== 'tests/capabilities/registry.spec.js')) {
+      for (const call of read(f).matchAll(/\bscenario\(([^)]*)\)/g)) {
+        const ids = [...call[1].matchAll(/(['"`])((?:(?!\1).)+)\1/g)].map((m) => m[2]);
+        if (!ids.length) bad.push(`${f}: scenario(${call[1]}) — pass scenario ids as string literals`);
+        for (const id of ids) if (!known.has(id)) bad.push(`${f}: scenario('${id}')`);
       }
     }
-    expect(bad, 'scenario text must match a `scenarios:` entry exactly').toEqual([]);
+    expect(bad, 'scenario() takes a scenario id from capabilities.yml, e.g. scenario(\'MAP-VIEW-01\')').toEqual([]);
   });
 
   test('`specs:` entries point at existing spec-kit folders', () => {
