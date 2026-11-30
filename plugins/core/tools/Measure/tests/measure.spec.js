@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, scenario } from '../../../../../tests/helpers/test.js';
 
 /**
  * E2E tests for the Measure tool.
@@ -49,6 +49,7 @@ test.describe('Measure Tool', () => {
   });
 
   test('Click two points on map shows measurement line and distance', async ({ page }) => {
+    scenario('TOOLS-MEASURE-01');
     // Open Measure tool
     const measureButton = page.locator(
       '#toolButtonMeasure'

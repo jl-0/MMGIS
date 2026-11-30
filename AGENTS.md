@@ -1,8 +1,8 @@
 # MMGIS - AI Agent Context
 
 **Project**: MMGIS (Multi-Mission Geographic Information System)
-**Version**: 5.4.0
-**Last Updated**: 2026-09-15
+**Version**: 5.5.5
+**Last Updated**: 2026-11-11
 
 > **New to this repo?** See [.knowledge/AI-GETTING-STARTED.md](./.knowledge/AI-GETTING-STARTED.md) for setup guide, port map, and common pitfalls.
 > **Development workflow?** See [.knowledge/AI-DEVELOPMENT.md](./.knowledge/AI-DEVELOPMENT.md) for the spec-kit workflow.
@@ -40,6 +40,7 @@ Docker: `docker build -t mmgis . && docker-compose up -d`
 - **Database safety**: Never `DROP DATABASE` in app code. Test DBs only: `mmgis-test`, `mmgis-stac-test`.
 - **Reference Mission**: New features needing specific config/data should be added to a Reference Mission blueprint. See [blueprints/README.md](./blueprints/README.md).
 - **Design system placement**: Generic UI components → `src/design-system/`. MMGIS-specific UI → `src/essence/Basics/UserInterface_/`.
+- **Tests are traced to capabilities**: every spec file maps to a capability in `tests/capabilities/capabilities.yml` and imports `test` from `tests/helpers/test.js`, not `@playwright/test`. Changes that alter behaviour add or update tests at the levels the capability `requires:` (unit / api / flow), including corner cases. Claim registry scenarios with `scenario('ID')`; a failing test you don't fix is `knownFailure(ticket, why)`, never a skip. Run `npm run test:registry`. Guide: [docs/pages/Contributing/Testing/Testing.md](./docs/pages/Contributing/Testing/Testing.md).
 - **Spec-kit for features**: Significant new features follow: `/speckit.specify` → `/speckit.plan` → `/speckit.tasks` → `/speckit.implement` → `/speckit.checklist`.
 
 ## Architecture at a Glance

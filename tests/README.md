@@ -40,6 +40,11 @@ tests/
 └── test-db-clean.js            # Database cleanup utility (npm run test:clean)
 ```
 
+A plugin's own tests and fixtures live inside the plugin, in `plugins/<container>/<kind>/<Name>/tests/` (for example `plugins/core/auth/Ldap/tests/`), so the plugin stays self-contained. Playwright picks up `plugins/**/tests/*.spec.js`. `tests/` is for tests that span several plugins or the core.
+
+- **Unit tests** (no server or database): tag them `@unit`, e.g. `test.describe('My plugin', { tag: '@unit' }, ...)`. `npm run test:plugins:unit` and CI run every plugin's `@unit` tests, so a new plugin needs no CI change.
+- **Tests that need an outside service or settings** (a directory, a proxy): skip themselves when those settings are missing (`test.skip(!process.env.LDAP_URL, ...)`), so `playwright test plugins` works anywhere. Declare `"ci": { "script": "tests/ci.sh", "variants": [...] }` in the plugin's `plugin.json`: the script starts the service and writes the ENVs the tests need, and CI's `plugin-ci` job runs it and the plugin's tests once per variant, with no workflow edit. Run the same locally with `npm run test:plugins:ci -- plugins/core/auth/Ldap ldaps` (see `scripts/plugin-ci.js`).
+
 ## Prerequisites
 
 - **PostgreSQL** with **PostGIS** extension
@@ -60,6 +65,7 @@ The test infrastructure automatically:
 npm test              # Unit + E2E (all suites)
 npm run test:e2e      # All E2E suites
 npm run test:unit     # Unit tests only (fast, no server needed)
+npm run test:plugins:unit  # Plugins' @unit tests
 ```
 
 ### Run Targeted E2E Suites
@@ -128,12 +134,18 @@ Skipped tests show a `SKIP: ...` reason explaining why they were skipped.
 
 ## Writing Tests
 
+Every test belongs to a capability in `tests/capabilities/capabilities.yml`, and imports
+`test`/`expect` from `tests/helpers/test.js` (not `@playwright/test`). See
+[Testing & Capability Traceability](../docs/pages/Contributing/Testing/Testing.md) for the
+registry, test levels, `knownFailure()` / `scenario()` and the test report.
+Run `npm run test:registry` after adding or moving a spec file.
+
 ### Unit Tests
 
 Unit tests run without a browser and are ideal for pure JavaScript functions:
 
 ```javascript
-import { test, expect } from '@playwright/test';
+import { test, expect } from '../helpers/test.js';
 import F_ from '../../src/essence/Basics/Formulae_/Formulae_.js';
 
 test.describe('My Unit Tests', () => {
@@ -149,7 +161,7 @@ test.describe('My Unit Tests', () => {
 E2E tests run in a browser and test the full application:
 
 ```javascript
-import { test, expect } from '@playwright/test';
+import { test, expect } from '../../helpers/test.js';
 
 const baseURL = process.env.TEST_BASE_URL || 'http://localhost:18888';
 
@@ -178,12 +190,10 @@ Tests run automatically on PRs and pushes to `master`/`main`/`development`.
 CI configuration: `.github/workflows/playwright-tests.yml`
 
 ### What runs in CI:
-- Unit tests (`tests/unit/`)
-- API tests (`tests/e2e/api/`)
-- Security tests (`tests/e2e/security/`)
-- Startup tests (`tests/e2e/startup/`)
-
-Both `AUTH=off` and `AUTH=local` modes are tested in a matrix.
+- **test** job, under `SITE_ACCESS=public` and `required`: unit tests, the capability registry and CI checks (`tests/unit/`, `tests/ci/`, `tests/capabilities/`), plugin `@unit` tests, API, security, startup and middleware tests, backend plugin tests (public only) and auth flows
+- **plugin-ci**: plugins that need an outside service (LDAP, the proxy login provider)
+- **flow**: browser flows against the built app and Configure page (not yet a required check)
+- **report**: merges every job into one Playwright HTML report and capability report (the `test-report` artifact, with a summary on the run page)
 
 ### CI Features:
 - PostgreSQL + PostGIS test database

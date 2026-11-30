@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, scenario } from '../../helpers/test.js';
 import { waitForMapReady } from '../../helpers/map-helpers.js';
 import { MissionPage } from '../../pages/MissionPage.js';
 import { LayersPanelPage } from '../../pages/LayersPanelPage.js';
@@ -40,6 +40,7 @@ test.describe('Layer Filtering', () => {
   });
 
   test('"Initial Filters" layer applies initial filter (status = active)', async ({ page }) => {
+    scenario('LAYERS-FILTERING-01');
     // Expand group to find the "Initial Filters" layer
     // It's under "Filter Tab" header in the config
     await layersPanel.expandGroup('Filter Tab').catch(() => {});
@@ -128,6 +129,7 @@ test.describe('Layer Filtering', () => {
   });
 
   test('modify filter criteria and verify features update', async ({ page }) => {
+    scenario('LAYERS-FILTERING-01');
     // Check if "Initial Filters" layer exists in the mission config
     const layerExists = await page.evaluate(() => {
       if (!window.L_ || !window.L_.layers || !window.L_.layers.data) return false;
@@ -171,6 +173,7 @@ test.describe('Layer Filtering', () => {
   });
 
   test('clear filter restores all features', async ({ page }) => {
+    scenario('LAYERS-FILTERING-02');
     // Check if "Initial Filters" layer exists
     const layerExists = await page.evaluate(() => {
       if (!window.L_ || !window.L_.layers || !window.L_.layers.data) return false;

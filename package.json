@@ -1,6 +1,6 @@
 {
   "name": "mmgis",
-  "version": "5.5.1-20261105",
+  "version": "5.5.5-20261117",
   "description": "A web-based mapping and localization solution for science operation on planetary missions.",
   "homepage": "build",
   "repository": {
@@ -67,12 +67,18 @@
     "test:e2e:cross-browser": "cross-env DB_NAME=mmgis-test playwright test tests/e2e/cross-browser",
     "test:e2e:startup": "cross-env DB_NAME=mmgis-test playwright test tests/e2e/startup",
     "test:plugins": "cross-env DB_NAME=mmgis-test playwright test plugins",
+    "test:plugins:ci": "node scripts/plugin-ci.js run",
     "test:plugins:unit": "cross-env PLAYWRIGHT_TEST_UNIT_ONLY=true playwright test plugins --grep @unit --pass-with-no-tests",
     "test:clean": "node --experimental-vm-modules tests/test-db-clean.js",
     "test:headed": "playwright test --headed",
     "test:debug": "playwright test --debug",
     "test:ui": "playwright test --ui",
     "test:report": "playwright show-report",
+    "test:registry": "cross-env PLAYWRIGHT_TEST_UNIT_ONLY=true playwright test tests/capabilities --project=chromium",
+    "test:coverage": "cross-env DB_NAME=mmgis-test MMGIS_COVERAGE=1 NODE_V8_COVERAGE=coverage/node-v8 playwright test --project=chromium && node tests/reporting/coverage.mjs && node tests/reporting/render.mjs",
+    "report:render": "node tests/reporting/render.mjs",
+    "report:pdf": "node tests/reporting/report-pdf.mjs",
+    "report:pr": "node tests/reporting/pr-traceability.mjs",
     "start:test": "cross-env NODE_ENV=test PORT=18888 DB_NAME=mmgis-test HIDE_CONFIG=false node scripts/server.js"
   },
   "dependencies": {
@@ -203,6 +209,7 @@
   "devDependencies": {
     "@babel/core": "7.29.0",
     "@babel/eslint-parser": "7.28.6",
+    "@babel/parser": "^7.29.0",
     "@babel/plugin-proposal-private-property-in-object": "7.21.11",
     "@babel/plugin-transform-nullish-coalescing-operator": "7.28.6",
     "@babel/plugin-transform-optional-chaining": "7.28.6",
@@ -234,6 +241,8 @@
     "interpolate-html-plugin": "4.0.0",
     "JSONStream": "1.3.5",
     "mini-css-extract-plugin": "2.10.2",
+    "monocart-coverage-reports": "2.13.2",
+    "picomatch": "^2.3.2",
     "postcss-flexbugs-fixes": "5.0.2",
     "postcss-loader": "8.2.1",
     "postcss-normalize": "10.0.1",
@@ -248,7 +257,8 @@
     "webpack-bundle-analyzer": "4.10.2",
     "webpack-cli": "5.1.4",
     "webpack-dev-server": "^5.2.1",
-    "webpack-manifest-plugin": "5.0.1"
+    "webpack-manifest-plugin": "5.0.1",
+    "yaml": "^2.8.3"
   },
   "overrides": {
     "protobufjs": "^7.6.2",

@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, scenario } from '../../helpers/test.js';
 import { waitForMapReady, waitForTilesLoaded } from '../../helpers/map-helpers.js';
 import { MissionPage } from '../../pages/MissionPage.js';
 import { LayersPanelPage } from '../../pages/LayersPanelPage.js';
@@ -34,6 +34,7 @@ test.describe('Layer Toggle', () => {
   });
 
   test('"Points Basic" layer (initially off) can be toggled on and features appear', async ({ page }) => {
+    scenario('LAYERS-LIFECYCLE-01');
     // "Points Basic" has visibility: false in config
     // Expand the header groups to find it
     await layersPanel.expandGroup('Geometry Types');
@@ -52,6 +53,7 @@ test.describe('Layer Toggle', () => {
   });
 
   test('"Points Basic" can be toggled off and features disappear', async ({ page }) => {
+    scenario('LAYERS-LIFECYCLE-01');
     await layersPanel.expandGroup('Geometry Types');
     await page.waitForTimeout(300);
 
